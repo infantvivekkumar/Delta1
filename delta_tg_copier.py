@@ -378,6 +378,13 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(f"Bot online [{mode}]\nAccounts: {names}\n\n{HELP_TEXT}")
 
 
+async def id_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Works in any chat (even before ALLOWED_CHAT_ID is set): replies with the chat ID."""
+    chat = update.effective_chat
+    if chat:
+        await update.effective_message.reply_text(f"Chat ID: {chat.id}")
+
+
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if authorized(update):
         await update.effective_message.reply_text(HELP_TEXT)
@@ -441,6 +448,7 @@ if __name__ == "__main__":
              len(PRODUCT_CACHE), len(ACCOUNTS), DRY_RUN)
     app = ApplicationBuilder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start_cmd))
+    app.add_handler(CommandHandler("id", id_cmd))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("reload", reload_cmd))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_trade_signal))
