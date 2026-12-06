@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -22,10 +23,14 @@ log = logging.getLogger("delta_copier")
 load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env")
 
 
+# Enough threads so every account is traded in parallel (default pool is only a few threads)
+EXECUTOR = ThreadPoolExecutor(max_workers=64)
+
+
 async def run_blocking(func, *args):
     """Run a blocking function in a thread (works on Python 3.7+, unlike asyncio.to_thread)."""
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, lambda: func(*args))
+    return await loop.run_in_executor(EXECUTOR, lambda: func(*args))
 
 
 def require_env(name: str) -> str:
@@ -47,26 +52,27 @@ MAX_QTY = int(optional_env("MAX_QTY", "100"))  # safety cap on base contracts pe
 MAX_LEVERAGE = int(optional_env("MAX_LEVERAGE", "50"))  # safety cap on leverage per signal
 
 BOT_TOKEN = require_env("TELEGRAM_BOT_TOKEN")
-ALLOWED_CHAT_ID = int(require_env("ALLOWED_CHAT_ID"))
+# One or more chat IDs, comma separated (e.g. -1001234567890,123456789)
+ALLOWED_CHAT_IDS = {int(x) for x in require_env("ALLOWED_CHAT_ID").replace(";", ",").split(",") if x.strip()}
 
 ACCOUNTS: List[dict] = [
     {
-        "name": "MASTER",
+        "name": optional_env("MASTER_NAME", "MASTER"),
         "key": require_env("MASTER_KEY"),
         "secret": require_env("MASTER_SECRET"),
-        "multiplier": int(optional_env("MASTER_MULTIPLIER", "1")),
+        "multiplier": float(optional_env("MASTER_MULTIPLIER", "1")),
     }
 ]
 # Optional slave accounts: SLAVE1_KEY / SLAVE1_SECRET / SLAVE1_MULTIPLIER, SLAVE2_...
-for i in range(1, 10):
+for i in range(1, 51):  # SLAVE1 ... SLAVE50 (gaps are fine)
     k, s = optional_env(f"SLAVE{i}_KEY"), optional_env(f"SLAVE{i}_SECRET")
     if k and s:
         ACCOUNTS.append(
             {
-                "name": f"SLAVE{i}",
+                "name": optional_env(f"SLAVE{i}_NAME", f"SLAVE{i}"),
                 "key": k,
                 "secret": s,
-                "multiplier": int(optional_env(f"SLAVE{i}_MULTIPLIER", "1")),
+                "multiplier": float(optional_env(f"SLAVE{i}_MULTIPLIER", "1")),
             }
         )
 
@@ -140,9 +146,9 @@ def fmt_price(x: float) -> str:
 
 
 def open_position(acct: dict, t: dict, product_id: int) -> str:
-    qty = t["qty"] * acct["multiplier"]
+    qty = int(t["qty"] * acct["multiplier"] + 1e-9)  # whole contracts, rounded down
     if qty <= 0:
-        return f"⏭ {acct['name']}: skipped (qty 0)"
+        return f"⏭ {acct['name']}: skipped (qty rounds to 0 with x{acct['multiplier']:g})"
     side = "buy" if t["position"] == "LONG" else "sell"
     desc = (f"{t['position']} {qty} {t['symbol']} {t['order_type']}"
             f"{' @' + fmt_price(t['entry']) if t['entry'] else ''}"
@@ -177,7 +183,7 @@ def _send_close(acct: dict, product_id: int, symbol: str, size: int, qty: Option
         return f"ℹ️ {acct['name']}: no open {symbol} position"
     full = abs(size)
     if qty:
-        close_qty = min(full, qty * acct["multiplier"])
+        close_qty = max(1, min(full, int(qty * acct["multiplier"] + 1e-9)))
     elif pct:
         close_qty = max(1, int(full * pct / 100))
     else:
@@ -367,14 +373,14 @@ def parse_signal(text: str) -> dict:
 
 # --------------------------------------------------------------------------- Telegram
 def authorized(update: Update) -> bool:
-    return bool(update.effective_chat and update.effective_chat.id == ALLOWED_CHAT_ID)
+    return bool(update.effective_chat and update.effective_chat.id in ALLOWED_CHAT_IDS)
 
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not authorized(update):
         return
     mode = "DRY RUN" if DRY_RUN else "LIVE"
-    names = ", ".join(f"{a['name']}(x{a['multiplier']})" for a in ACCOUNTS)
+    names = ", ".join(f"{a['name']}(x{a['multiplier']:g})" for a in ACCOUNTS)
     await update.effective_message.reply_text(f"Bot online [{mode}]\nAccounts: {names}\n\n{HELP_TEXT}")
 
 
