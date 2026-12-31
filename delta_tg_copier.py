@@ -221,7 +221,12 @@ def close_all(acct: dict) -> str:
 def cancel_orders(acct: dict, product_id: int, symbol: str) -> str:
     if DRY_RUN:
         return f"🧪 {acct['name']}: DRY RUN cancel orders {symbol}"
-    delta_request(acct, "DELETE", "/v2/orders/all", body={"product_id": product_id})
+    delta_request(acct, "DELETE", "/v2/orders/all", body={
+        "product_id": product_id,
+        "cancel_limit_orders": "true",
+        "cancel_stop_orders": "false",
+        "cancel_reduce_only_orders": "false",
+    })
     return f"✅ {acct['name']}: open {symbol} orders cancelled"
 
 
@@ -445,7 +450,9 @@ async def handle_trade_signal(update: Update, context: ContextTypes.DEFAULT_TYPE
             return f"❌ {acct['name']}: Failed ({exc})"
 
     results = await asyncio.gather(*(run(a) for a in ACCOUNTS))
-    await msg.reply_text("\n".join(results))
+    text = "\n".join(results)
+    for i in range(0, len(text), 4000):  # Telegram limit is 4096 characters per message
+        await msg.reply_text(text[i:i + 4000])
 
 
 if __name__ == "__main__":
